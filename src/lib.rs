@@ -258,6 +258,7 @@ compile_error!(
 // Ignore `unused_crate_dependencies` warnings.
 // Used in many features that they're not worth making it optional.
 use futures_core as _;
+use hyper_util::rt::TokioExecutor;
 use sync_wrapper as _;
 
 macro_rules! if_wasm {
@@ -321,7 +322,11 @@ pub use self::response::ResponseBuilderExt;
 /// - there was an error while sending request
 /// - redirect limit was exhausted
 pub async fn get<T: IntoUrl>(url: T) -> crate::Result<Response> {
-    Client::builder().build()?.get(url).send().await
+    Client::builder::<TokioExecutor>()
+        .build()?
+        .get(url)
+        .send()
+        .await
 }
 
 fn _assert_impls() {
