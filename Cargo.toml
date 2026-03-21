@@ -156,7 +156,7 @@ async-compression = { version = "0.4.0", default-features = false, features = ["
 tokio-util = { version = "0.7.9", default-features = false, features = ["codec", "io"], optional = true }
 
 ## hickory-dns
-hickory-resolver = { version = "0.24", optional = true, features = ["tokio-runtime"] }
+hickory-resolver = { git = "https://github.com/turbopuffer/hickory-dns", branch = "tpuf/resolver-cache-metrics", optional = true, features = ["tokio", "system-config", "metrics"] }
 once_cell = { version = "1.18", optional = true }
 
 # HTTP/3 experimental support

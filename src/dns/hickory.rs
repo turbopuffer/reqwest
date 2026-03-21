@@ -1,32 +1,62 @@
 //! DNS resolution via the [hickory-resolver](https://github.com/hickory-dns/hickory-dns) crate
 
 use hickory_resolver::{
-    config::LookupIpStrategy, error::ResolveError, lookup_ip::LookupIpIntoIter, system_conf,
-    TokioAsyncResolver,
+    config::LookupIpStrategy,
+    lookup::Lookup,
+    net::NetError,
+    proto::rr::RData,
+    TokioResolver,
 };
 use once_cell::sync::OnceCell;
 
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use super::{Addrs, Name, Resolve, Resolving};
 
-/// Wrapper around an `AsyncResolver`, which implements the `Resolve` trait.
+/// Iterator over `SocketAddr`s from a `LookupIp`, avoiding intermediate allocation.
+struct LookupIpSocketAddrs {
+    lookup: Lookup,
+    index: usize,
+}
+
+impl LookupIpSocketAddrs {
+    fn new(lookup: Lookup) -> Self {
+        Self { lookup, index: 0 }
+    }
+}
+
+impl Iterator for LookupIpSocketAddrs {
+    type Item = SocketAddr;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let answers = self.lookup.answers();
+        while self.index < answers.len() {
+            let record = &answers[self.index];
+            self.index += 1;
+            let ip = match record.data() {
+                RData::A(ip) => IpAddr::from(Ipv4Addr::from(*ip)),
+                RData::AAAA(ip) => IpAddr::from(Ipv6Addr::from(*ip)),
+                _ => continue,
+            };
+            return Some(SocketAddr::new(ip, 0));
+        }
+        None
+    }
+}
+
+/// Wrapper around a `Resolver`, which implements the `Resolve` trait.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct HickoryDnsResolver {
     /// Since we might not have been called in the context of a
     /// Tokio Runtime in initialization, so we must delay the actual
     /// construction of the resolver.
-    state: Arc<OnceCell<TokioAsyncResolver>>,
-}
-
-struct SocketAddrs {
-    iter: LookupIpIntoIter,
+    state: Arc<OnceCell<TokioResolver>>,
 }
 
 #[derive(Debug)]
-struct HickoryDnsSystemConfError(ResolveError);
+struct HickoryDnsSystemConfError(NetError);
 
 impl Resolve for HickoryDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
@@ -35,19 +65,9 @@ impl Resolve for HickoryDnsResolver {
             let resolver = resolver.state.get_or_try_init(new_resolver)?;
 
             let lookup = resolver.lookup_ip(name.as_str()).await?;
-            let addrs: Addrs = Box::new(SocketAddrs {
-                iter: lookup.into_iter(),
-            });
+            let addrs: Addrs = Box::new(LookupIpSocketAddrs::new(lookup.into()));
             Ok(addrs)
         })
-    }
-}
-
-impl Iterator for SocketAddrs {
-    type Item = SocketAddr;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.iter.next().map(|ip_addr| SocketAddr::new(ip_addr, 0))
     }
 }
 
@@ -55,10 +75,10 @@ impl Iterator for SocketAddrs {
 /// which reads from `/etc/resolve.conf`. The options are
 /// overridden to look up for both IPv4 and IPv6 addresses
 /// to work with "happy eyeballs" algorithm.
-fn new_resolver() -> Result<TokioAsyncResolver, HickoryDnsSystemConfError> {
-    let (config, mut opts) = system_conf::read_system_conf().map_err(HickoryDnsSystemConfError)?;
-    opts.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-    Ok(TokioAsyncResolver::tokio(config, opts))
+fn new_resolver() -> Result<TokioResolver, HickoryDnsSystemConfError> {
+    let mut builder = TokioResolver::builder_tokio().map_err(HickoryDnsSystemConfError)?;
+    builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+    builder.build().map_err(HickoryDnsSystemConfError)
 }
 
 impl fmt::Display for HickoryDnsSystemConfError {
